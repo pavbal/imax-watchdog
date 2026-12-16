@@ -1,0 +1,128 @@
+name: IMAX watchdog
+
+# Jeden běh kontroluje rozpis každých 10 minut něco přes 5 hodin a na konci si sám
+# spustí další. Cron je jen záloha, která řetěz obnoví, kdyby se přetrhl
+# (GitHub plánované běhy spouští s prodlevami i několika hodin, viz loop.sh).
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      rezim:
+        description: "hlidat = spustit hlídání (nahradí právě běžící)"
+        type: choice
+        options: [hlidat, test-zpravy, dry-run]
+        default: hlidat
+
+permissions:
+  contents: read
+
+jobs:
+  jednorazove:
+    name: Zkouška
+    if: inputs.rezim == 'test-zpravy' || inputs.rezim == 'dry-run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - name: Zkušební zpráva
+        if: inputs.rezim == 'test-zpravy'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python watchdog.py --test-message
+      - name: Dry run
+        if: inputs.rezim == 'dry-run'
+        env:
+          DRY_RUN: "1"
+        run: python watchdog.py
+
+  # Záložní cron nesmí přerušit hlídání, které běží. Když už nějaké běží, skončí.
+  brana:
+    name: Běží už hlídání?
+    if: github.event_name == 'schedule' || inputs.rezim == 'hlidat'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Počítají se jen starší běhy: kdyby cron spustil dva naráz, ustoupí
+          # jen ten mladší. Když dotaz selže, raději spustit: běžící hlídání
+          # cron nezruší, jen se za něj zařadí do fronty.
+          go=true
+          for i in 1 2 3; do
+            if older=$(timeout 60 gh run list --repo "$GITHUB_REPOSITORY" --workflow watch.yml --limit 100 \
+              --json databaseId,status \
+              --jq "[.[] | select(.status != \"completed\" and .databaseId < $GITHUB_RUN_ID)] | length"); then
+              echo "Starších aktivních běhů: $older"
+              if [ "$older" -gt 0 ]; then go=false; fi
+              break
+            fi
+            sleep $(( i * 10 ))
+          done
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+
+  hlidani:
+    name: Hlídání
+    needs: brana
+    if: needs.brana.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    # Vždy běží jen jedno hlídání. Ruční spuštění a navazující běh nahradí
+    # to předchozí, záložní cron běžící hlídání zrušit nesmí.
+    concurrency:
+      group: hlidani
+      cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+    permissions:
+      contents: write   # commit state.json
+      actions: write    # spuštění dalšího běhu
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+
+      - name: Hlídat rozpis
+        id: loop
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          INTERVAL_MINUTES: "10"
+          LOOP_MINUTES: "320"
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bash loop.sh
+
+      # !cancelled(): běh nahrazený novějším nesmí spustit další, jinak by se
+      # běhy navzájem rušily donekonečna. Naváže se i tehdy, když selže příprava
+      # (třeba pip), ale s prodlevou, ať se neúspěšné běhy neřetězí rychle za
+      # sebou. Zastaví to jen chybné nastavení, u kterého loop.sh píše chain=false.
+      - name: Spustit další běh
+        if: ${{ !cancelled() && steps.loop.outputs.chain != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ "$JOB_STATUS" != "success" ]; then sleep 300; fi
+          for i in 1 2 3 4 5 6 7; do
+            timeout 60 gh workflow run watch.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f rezim=hlidat && exit 0
+            sleep $(( i * 30 ))
+          done
+          echo "::error::Další běh se nepodařilo spustit, obnoví ho až záložní cron. Spusť hlidat ručně."
+          exit 1

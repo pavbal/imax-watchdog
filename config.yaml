@@ -1,0 +1,32 @@
+# Kino: Cinema City Flora, Praha (sál IMAX VOLVO)
+cinema_id: 1052
+
+# Kolik dní dopředu se hledají termíny. API samo řekne, které dny mají program,
+# takže delší okno nestojí skoro žádné dotazy navíc a zachytí i předprodej
+# premiér vypsaný měsíce dopředu.
+window_days: 180
+
+# Po kolika neúspěšných kontrolách v řadě přijde jedna servisní zpráva.
+failure_limit: 8
+
+# Hlásit i nové časy ve dnech, které už vypsané jsou?
+notify_new_times: false
+# Hlásit uvolněná místa na projekcích, které byly vyprodané?
+notify_freed_seats: false
+
+# slug a cc_film_id jsou z adresy filmu: cinemacity.cz/films/<slug>/<cc_film_id>
+# Projekce se počítá, když má některý z atributů NEBO se hraje v uvedeném sále.
+# Nově přidaný film se poprvé jen potichu načte, hlásí se až další termíny.
+films:
+  - slug: duna-cast-treti
+    label: DUNA 3
+    cc_film_id: "8105s2r"
+    attributes: ["70-mm"]   # 70mm projekce atribut "imax" NEMÁ
+    auditoriums: ["IMAX"]
+
+  # Další film: odkomentuj a doplň, až bude mít na webu Cinema City stránku.
+  # - slug: slug-z-adresy
+  #   label: THE PRESTIGE
+  #   cc_film_id: "id-z-adresy"
+  #   attributes: ["70-mm"]
+  #   auditoriums: ["IMAX"]
